@@ -68,7 +68,10 @@ function cover(el,w,h,z=1,fx=.5,fy=.5){const s=Math.max(W/w,H/h)*z;ctx.drawImage
 function drawMedia(m,local,dur,zin){
  const el=m&&load(m);
  if(!el){grad();return}
- if(m.kind==='video'){if(el.readyState>=2){const vt=m.inT+local;if(!playing||Math.abs(el.currentTime-vt)>.25){try{el.currentTime=vt}catch(e){}}cover(el,el.videoWidth,el.videoHeight)}else grad()}
+ if(m.kind==='video'){const vt=m.inT+local;
+  if(el.readyState>=2&&!el.seeking){if(!playing||Math.abs(el.currentTime-vt)>.25){try{el.currentTime=vt}catch(e){}}cover(el,el.videoWidth,el.videoHeight);
+   if(!el._last){el._last=document.createElement('canvas');el._last.width=360;el._last.height=640}try{const c2=el._last.getContext('2d'),s2=Math.max(360/el.videoWidth,640/el.videoHeight);c2.drawImage(el,(360-el.videoWidth*s2)/2,(640-el.videoHeight*s2)/2,el.videoWidth*s2,el.videoHeight*s2)}catch(e){}}
+  else{if(el.readyState>=1&&Math.abs(el.currentTime-vt)>.5&&!el.seeking){try{el.currentTime=vt}catch(e){}}if(el._last)cover(el._last,360,640);else if(el._poster)cover(el._poster,el._poster.width,el._poster.height);else grad()}}
  else if(el.complete&&el.naturalWidth){const p=Math.min(1,local/dur);cover(el,el.naturalWidth,el.naturalHeight,zin?1+.08*p:1.08-.08*p,.5,.45)}else grad();
 }
 function grad(c1=th()[0],c2='#0d1a26'){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,c1);g.addColorStop(1,c2);ctx.fillStyle=g;ctx.fillRect(0,0,W,H)}
@@ -128,7 +131,9 @@ const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
 function ensureAudio(){if(AC)return;try{AC=new AudioContext();REC_DST=AC.createMediaStreamDestination();PREV_G=AC.createGain();PREV_G.gain.value=0;PREV_G.connect(AC.destination)}catch(e){AC=null}}
 function hookAudio(el){if(!AC||el._hooked)return;try{const src=AC.createMediaElementSource(el),g=AC.createGain();g.gain.value=+S.style.snd;src.connect(g);g.connect(REC_DST);src.connect(PREV_G);el.muted=false;el._hooked=g}catch(e){}}
 let curVid=null;
-function loop(){if(!playing)return;const t=(performance.now()-t0)/1000;if(t>=total()){stop(true);draw(total());return}
+function loop(){if(!playing)return;const t=(performance.now()-t0)/1000;
+ for(const g of SEG){if(g.k==='media'&&g.m.kind==='video'&&g.s>t&&g.s-t<1.5){const v=media.get(g.m.src);if(v&&!v._cued&&v!==curVid){v._cued=1;try{v.currentTime=g.m.inT||0}catch(e){}}}else if(g.e<t&&g.m&&media.get(g.m.src))media.get(g.m.src)._cued=0}
+if(t>=total()){stop(true);draw(total());return}
  const g=SEG.find(x=>t<x.e);const v=g&&g.k==='media'&&g.m.kind==='video'?media.get(g.m.src):null;
  if(v!==curVid){if(curVid)curVid.pause();curVid=v;if(v){hookAudio(v);try{v.currentTime=g.m.inT+(t-g.s)}catch(e){}v.play().catch(()=>{})}}
  draw(t);requestAnimationFrame(loop)}
@@ -247,7 +252,14 @@ async function saveFile(blob,name){
  if(!downloads){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();status('Saved '+name+' to your Downloads');return}
  try{await downloads.save({filename:name,data:blob});status('Saved '+name)}catch(err){status(err?.code==='declined'?'Save cancelled.':'Could not save: '+(err?.message||err?.code))}}
 (async()=>{try{downloads=await window.claude?.use?.('downloads')}catch(e){}})();
-$('export').onclick=()=>{
+// Wait until every photo is decoded and every clip can play at its start point (avoids blank frames in export).
+async function prepareMedia(){const list=[];for(const st of S.steps)for(const m of st.media)list.push(m);let k=0;
+ for(const m of list){k++;status(`⏳ Preparing media ${k}/${list.length}…`);const el=load(m);
+  if(m.kind==='image'){if(!el.complete||!el.naturalWidth)await new Promise(r=>{el.addEventListener('load',r,{once:true});el.addEventListener('error',r,{once:true});setTimeout(r,8000)});try{await el.decode()}catch(e){}}
+  else{if(el.readyState<1)await new Promise(r=>{el.addEventListener('loadedmetadata',r,{once:true});el.addEventListener('error',r,{once:true});setTimeout(r,8000)});
+   try{el.currentTime=m.inT||0}catch(e){}if(el.readyState<3)await new Promise(r=>{el.addEventListener('canplaythrough',r,{once:true});el.addEventListener('error',r,{once:true});setTimeout(r,8000)});
+   try{const c=document.createElement('canvas');c.width=360;c.height=640;const s2=Math.max(360/el.videoWidth,640/el.videoHeight);c.getContext('2d').drawImage(el,(360-el.videoWidth*s2)/2,(640-el.videoHeight*s2)/2,el.videoWidth*s2,el.videoHeight*s2);el._poster=c;el._last=null}catch(e){}}}}
+$('export').onclick=async()=>{if(exporting)return;await prepareMedia();
  if(exporting||!SEG.length)return;if(!window.MediaRecorder||!cv.captureStream){status('This browser can’t record video — try Chrome on a computer.');return}
  ensureAudio();AC&&AC.resume();const stream=cv.captureStream(30);
  if(AC){if(music){try{const s=AC.createMediaElementSource(music);s.connect(REC_DST);s.connect(AC.destination)}catch(e){}}REC_DST.stream.getAudioTracks().forEach(t=>stream.addTrack(t))}
@@ -313,9 +325,22 @@ async function captionStep(s){
 $('capAll').onclick=async()=>{snap();const mode=S.style.modes.cap;if(mode==='ai')status('🤖 Writing captions…');
  for(const s of S.steps){if(s.type==='route')continue;try{await captionStep(s)}catch(e){break}commit()}if(mode!=='ai')commit();status(mode==='ai'?'Captions written. Edit any you like.':'Captions reset to templates.')};
 function hourType(h){return h<10.5?'breakfast':h<12?'explore':h<14?'lunch':h<17?'explore':h<19?'sunset':'dinner'}
-$('dayIn').onchange=async e=>{const fs=[...e.target.files].sort((a,b)=>a.lastModified-b.lastModified);e.target.value='';if(!fs.length)return;snap();
+
+// When was a file taken? EXIF (JPEG) > time in file name > file modified time. Returns {ms, hours, src}.
+async function takenAt(f){
+ const fromName=()=>{const n=f.name;let m=n.match(/(20\d\d)(\d\d)(\d\d)[_-]?(\d\d)(\d\d)(\d\d)/);if(m)return new Date(+m[1],m[2]-1,+m[3],+m[4],+m[5],+m[6]);
+  m=n.match(/(?:^|[_ -])(\d\d)[-.:](\d\d)[-.:](\d\d)(?:[_ .-]|$)/);if(m){const d=new Date(f.lastModified);d.setHours(+m[1],+m[2],+m[3],0);return d}return null};
+ if(/jpe?g$/i.test(f.name)||f.type==='image/jpeg'){try{const b=new DataView(await f.slice(0,131072).arrayBuffer());
+  if(b.getUint16(0)===0xFFD8){let o=2;while(o+4<b.byteLength){const mk=b.getUint16(o),ln=b.getUint16(o+2);if(mk===0xFFE1&&b.getUint32(o+4)===0x45786966){const t=o+10,le=b.getUint16(t)===0x4949,u16=p=>b.getUint16(t+p,le),u32=p=>b.getUint32(t+p,le);
+   const scan=(ifd,want)=>{const n=u16(ifd);for(let i=0;i<n;i++){const e=ifd+2+i*12;if(u16(e)===want)return u32(e+8)}return null};
+   let ex=scan(u32(4),0x8769);const off=ex!=null?scan(ex,0x9003):scan(u32(4),0x0132);
+   if(off!=null){let s='';for(let i=0;i<19;i++)s+=String.fromCharCode(b.getUint8(t+off+i));const m=s.match(/(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/);if(m){const d=new Date(+m[1],m[2]-1,+m[3],+m[4],+m[5],+m[6]);return {ms:+d,hours:d.getHours()+d.getMinutes()/60,src:'exif'}}}}
+   if((mk&0xFF00)!==0xFF00)break;o+=2+ln}}}catch(e){}}
+ const d=fromName();if(d)return {ms:+d,hours:d.getHours()+d.getMinutes()/60,src:'name'};
+ const m=new Date(f.lastModified);return {ms:f.lastModified,hours:m.getHours()+m.getMinutes()/60,src:'modified'}}
+$('dayIn').onchange=async e=>{const raw=[...e.target.files];e.target.value='';if(!raw.length)return;snap();const TK=new Map();for(const f of raw)TK.set(f,await takenAt(f));const fs=raw.sort((a,b)=>TK.get(a).ms-TK.get(b).ms);
  const items=fs.map(f=>{const m=M(URL.createObjectURL(f),f.type.startsWith('video')?'video':'image');FILES.set(m.src,f);return {f,m}});items.forEach(x=>load(x.m));
- let types=items.map(x=>{const d=new Date(x.f.lastModified);return hourType(d.getHours()+d.getMinutes()/60)});let by='time taken';
+ let types=items.map(x=>hourType(TK.get(x.f).hours));let by='time taken';
  if(useAI('sort')){const pl=provLabel('sort');status(`🤖 ${pl.txt} is sorting ${items.length} files…`);const keys=Object.keys(TYPES).filter(k=>k!=='route');
   try{for(let a=0;a<items.length;a+=20){const chunk=items.slice(a,a+20),imgs=[];for(const x of chunk)imgs.push(await frameBlob(x.m,.8,192));
     const r=await AIL().json('sort',`These ${imgs.length} images are thumbnails of one vacation day's photos and videos, in time order (image 1 first). Label each with the best chapter type from: ${keys.join(', ')}. Reply only JSON like {"labels":["breakfast","beach"]} with ${imgs.length} labels in the same order.`,imgs);
@@ -366,6 +391,8 @@ $('p-set').addEventListener('click',async e=>{const pt=e.target.closest('[data-p
  if(et){const id=et.dataset.etest;const r=await ENG().test(id);renderSettings();const el=$('est-'+id);if(el){el.textContent=(r.ok?'✅ ':'❌ ')+r.msg;el.className='st'+(r.ok?' ok':'')}}});
 $('setRefresh').onclick=async()=>{status('Checking engines and AI providers…');await CFG().detect();await Promise.all([AIL().refresh(),ENG().refresh()]);renderSettings();renderModes();status('Checked.')};
 $('setReset').onclick=async()=>{CFG().reset();await Promise.all([AIL().refresh(),ENG().refresh()]);renderSettings();renderModes();status('Settings reset.')};
+// Scripting hook (automation/tests): read/replace state, rebuild, total length.
+window.TVApp={get S(){return S},set S(v){S=v},commit:()=>commit(),mk:(t,o)=>mk(t,o),total:()=>total(),draw:t=>draw(t)};
 // init
 if(location.protocol==='file:'){let n=0;S.steps.forEach(st=>{const k=st.media.length;st.media=st.media.filter(m=>!m.src.startsWith('samples/'));n+=k-st.media.length});if(n)setTimeout(()=>status('Opened from a file: sample clips removed (browsers block exporting bundled files). Add your own photos/videos to each step.'),600)}
 TV.ai.onTokens=addTok;
