@@ -1,0 +1,8 @@
+numpy
+opencv-python-headless
+onnxruntime
+pillow
+imagehash
+scenedetect
+ruptures
+scikit-learn>=1.3

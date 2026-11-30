@@ -36,3 +36,4 @@ config/*.local.json
 
 # Logs
 *.log
+server/grouping/models

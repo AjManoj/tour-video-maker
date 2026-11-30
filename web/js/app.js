@@ -1,6 +1,6 @@
 {
 const $=id=>document.getElementById(id);
-const cv=$('cv'),ctx=cv.getContext('2d'),W=720,H=1280;
+const cv=$('cv'),ctx=cv.getContext('2d'),W=720,H=1280;let SCALE=1; // drawing is in 720×1280 units; SCALE 1.5 renders 1080×1920
 const TYPES={
  travel:{e:'✈️',n:'Travel',c:'#3d8bfd',t:'On the move',s:'Next stop ahead'},
  route:{e:'🗺️',n:'Route map',c:'#1fa3a8',t:'',s:''},
@@ -111,7 +111,7 @@ function drawSeg(g,t){
   ctx.restore()}
 }
 function draw(t){
- tNow=t;ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
+ tNow=t;ctx.setTransform(SCALE,0,0,SCALE,0,0);ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
  if(!SEG.length){grad();txt('Add a step to begin',W/2,H/2,40);return}
  let i=SEG.findIndex(g=>t<g.e);if(i<0)i=SEG.length-1;const A=SEG[i],B=SEG[i+1];
  if(B&&A.td&&t>=A.e-A.td)trans(A,B,t,ease((t-(A.e-A.td))/A.td));else drawSeg(A,t);
@@ -244,7 +244,7 @@ $('themes').innerHTML=THEMES.map((t,i)=>`<button aria-label="${t[0]}" title="${t
 $('themes').onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;snap();S.style.theme=+b.dataset.i;[...$('themes').children].forEach(x=>x.setAttribute('aria-pressed',x===b));commit()};
 document.querySelector('.tabs').onclick=e=>{const b=e.target.closest('.tab');if(!b)return;document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===b));document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('on',p.id==='p-'+b.dataset.p))};
 $('undo').onclick=()=>{const s=hist.pop();if(!s)return;S=JSON.parse(s);$('undo').disabled=!hist.length;S.steps.forEach(st=>st.media.forEach(load));commit()};
-$('music').onchange=e=>{const f=e.target.files[0];if(!f)return;music=new Audio(URL.createObjectURL(f));music.loop=true;status('🎵 Music added: '+f.name)};
+$('music').onchange=e=>{const f=e.target.files[0];if(!f)return;music=new Audio(URL.createObjectURL(f));music._file=f;music.loop=true;status('🎵 Music added: '+f.name)};
 const status=s=>$('status').textContent=s;
 // export
 let rec,chunks,downloads=null;
@@ -259,7 +259,33 @@ async function prepareMedia(){const list=[];for(const st of S.steps)for(const m 
   else{if(el.readyState<1)await new Promise(r=>{el.addEventListener('loadedmetadata',r,{once:true});el.addEventListener('error',r,{once:true});setTimeout(r,8000)});
    try{el.currentTime=m.inT||0}catch(e){}if(el.readyState<3)await new Promise(r=>{el.addEventListener('canplaythrough',r,{once:true});el.addEventListener('error',r,{once:true});setTimeout(r,8000)});
    try{const c=document.createElement('canvas');c.width=360;c.height=640;const s2=Math.max(360/el.videoWidth,640/el.videoHeight);c.getContext('2d').drawImage(el,(360-el.videoWidth*s2)/2,(640-el.videoHeight*s2)/2,el.videoWidth*s2,el.videoHeight*s2);el._poster=c;el._last=null}catch(e){}}}}
+// Exact frame-by-frame render at 1080×1920; the laptop server encodes once with ffmpeg (no dropped frames).
+async function renderOffline(){
+ const api=TV.engines.status().find(e=>e.id==='python'),base=(TV.config.get('engines.providers.python.url','')||'').replace(/\/$/,'');
+ const post=async(path,body,json)=>{const r=await fetch(base+path,{method:'POST',body,headers:json?{'Content-Type':'application/json'}:undefined});if(!r.ok)throw new Error(path+' '+r.status);return r};
+ const FPS=30,N=Math.ceil(total()*FPS);exporting=true;$('export').disabled=true;stop();
+ const {id}=await (await post('/api/render/start')).json();
+ // source audio for every video clip, plus music
+ const audio=[];const sent=new Set();
+ for(const g of SEG){if(g.k!=='media'||g.m.kind!=='video')continue;const key=g.m.id.replace(/[^\w-]/g,'');
+  if(!sent.has(g.m.src)){const f=FILES.get(g.m.src)||await (await fetch(g.m.src)).blob();const fd=new FormData();fd.append('key',key);fd.append('file',f,'clip.mp4');await post(`/api/render/${id}/file`,fd);sent.add(g.m.src)}
+  audio.push({key,inT:g.m.inT||0,dur:g.dur,start:g.s,vol:+S.style.snd?1:0})}
+ let mus=null;if(music&&music._file){const fd=new FormData();fd.append('key','music');fd.append('file',music._file,'music');await post(`/api/render/${id}/file`,fd);mus={key:'music',vol:.35}}
+ SCALE=1.5;cv.width=W*SCALE;cv.height=H*SCALE;
+ const seekTo=(el,tt)=>new Promise(r=>{if(Math.abs(el.currentTime-tt)<0.004||el.readyState<1)return r();const done=()=>{el.removeEventListener('seeked',done);r()};el.addEventListener('seeked',done);try{el.currentTime=tt}catch(e){r()}setTimeout(done,4000)});
+ try{let batch=new FormData(),inBatch=0;const t0=performance.now();
+  for(let f=0;f<N;f++){const t=f/FPS;
+   for(const g of SEG){if(g.k==='media'&&g.m.kind==='video'&&t>=g.s&&t<g.e){const el=media.get(g.m.src);if(el)await seekTo(el,Math.min((g.m.inT||0)+(t-g.s),(el.duration||1e9)-0.04))}}
+   draw(t);
+   const b=await new Promise(r=>cv.toBlob(r,'image/jpeg',0.93));batch.append('f',b,String(f).padStart(6,'0')+'.jpg');inBatch++;
+   if(inBatch===20||f===N-1){await post(`/api/render/${id}/frames`,batch);batch=new FormData();inBatch=0;
+    const el=(performance.now()-t0)/1000,eta=el/(f+1)*(N-f-1);status(`🎞️ Rendering frame ${f+1}/${N} at 1080p · about ${Math.ceil(eta)} s left`)}}
+  status('🐍 Laptop server is encoding the MP4…');
+  const r=await post(`/api/render/${id}/finish`,JSON.stringify({fps:FPS,total:total(),audio,music:mus,crf:18}),true);
+  const out=await r.blob();await saveFile(out,`Day${S.day.num||1}_${(S.day.place||'trip').replace(/[^\w]+/g,'_')}_1080p.mp4`);
+ }finally{SCALE=1;cv.width=W;cv.height=H;exporting=false;$('export').disabled=false;draw(0)}}
 $('export').onclick=async()=>{if(exporting)return;await prepareMedia();
+ if(TV.engines.pick('export')==='python'){try{await renderOffline();return}catch(err){status('Frame-by-frame render failed ('+err.message+'); recording in real time instead.')}}
  if(exporting||!SEG.length)return;if(!window.MediaRecorder||!cv.captureStream){status('This browser can’t record video — try Chrome on a computer.');return}
  ensureAudio();AC&&AC.resume();const stream=cv.captureStream(30);
  if(AC){if(music){try{const s=AC.createMediaElementSource(music);s.connect(REC_DST);s.connect(AC.destination)}catch(e){}}REC_DST.stream.getAudioTracks().forEach(t=>stream.addTrack(t))}
@@ -401,3 +427,41 @@ renderModes();
  try{await Promise.all([TV.ai.init(),TV.engines.init()])}catch(e){}renderSettings();renderModes()})();
 S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTimeout(()=>{thumbs();draw(0)},400);document.fonts?.ready.then(()=>draw(tNow));
 }
+
+// ---------- 📊 Group my day: live stats from the laptop server ----------
+(function groupPanel(){
+ const base=()=>(TV.config.get('engines.providers.python.url','')||'').replace(/\/$/,'');
+ const box=document.createElement('div');box.id='grpPanel';
+ box.style.cssText='position:fixed;right:12px;bottom:12px;width:330px;max-height:80vh;overflow:auto;background:#141821;color:#e8ecf3;border:1px solid #2c3444;border-radius:12px;padding:12px;font:13px system-ui;z-index:50;box-shadow:0 8px 30px #0008';
+ box.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center"><b>📊 Group my day</b><button id="gpMin" style="background:none;border:0;color:#9aa;cursor:pointer">–</button></div>
+ <div id="gpBody"><label>Videos folder<input id="gpV" style="width:100%" placeholder="/path/to/videos"></label>
+ <label>Photos folder (optional)<input id="gpP" style="width:100%" placeholder="/path/to/photos"></label>
+ <label>AI model <select id="gpM"><option value="siglip">SigLIP 2 (best)</option><option value="mobilenet">MobileNetV2 (fast)</option></select></label>
+ <button id="gpGo" style="margin-top:6px;width:100%;padding:6px;border-radius:8px;border:0;background:#ffb347;font-weight:600;cursor:pointer">Group my day</button>
+ <div id="gpStats" style="margin-top:8px"></div><img id="gpSheet" style="width:100%;margin-top:8px;display:none;border-radius:6px"></div>`;
+ document.body.appendChild(box);
+ const $g=id=>box.querySelector('#'+id),fmtS=s=>s==null?'–':s<60?Math.round(s)+' s':Math.floor(s/60)+' min '+Math.round(s%60)+' s';
+ $g('gpMin').onclick=()=>{const b=$g('gpBody');b.style.display=b.style.display==='none'?'':'none'};
+ let timer=null;
+ const row=(k,v)=>`<div style="display:flex;justify-content:space-between;padding:2px 0;border-bottom:1px solid #222a"><span style="color:#9aa">${k}</span><b>${v}</b></div>`;
+ function render(s){
+  const vt=s.videos_total||0,vd=s.videos_done||0,cur=(s.emb_total&&s.emb_done<s.emb_total&&s.stage==='AI embeddings')?Math.min(.99,s.emb_done/s.emb_total):0;const frac=s.stage==='done'?1:vt?Math.min(.99,(vd+cur)/vt):0,pct=Math.round(100*frac);const left=frac>0.02&&s.stage!=='done'?s.elapsed*(1-frac)/frac:null;
+  let h=`<div style="margin-bottom:6px">${s.running?'⏳':s.stage==='done'?'✅':s.stage==='failed'?'❌':'•'} <b>${s.stage||'idle'}</b>${s.file?' · '+s.file:''}</div>
+  <div style="height:8px;background:#2a3140;border-radius:4px"><div style="height:8px;width:${pct}%;background:#ffb347;border-radius:4px;transition:width .5s"></div></div>`;
+  h+=row('Model',s.model||'–')+row('Videos',`${s.videos_done??0} / ${s.videos_total??0}`)+row('Frames sampled',s.sampled??0)
+   +row('Overall',pct+'%')+row('AI embeddings done',s.emb_done??0)+row('Speed',s.frames_per_sec?s.frames_per_sec+' frames/s':'–')
+   +row('Scene cuts',s.scenes??0)+row('Segments',s.segments??0)+row('Elapsed',fmtS(s.elapsed))+row('Time left (est.)',fmtS(left))
+   +(s.groups?row('Groups found',s.groups):'');
+  if(s.group_list)h+='<div style="margin-top:6px">'+s.group_list.map(g=>`<div>Group ${g.group} · ${g.start} · ${g.distinct} distinct / ${g.frames} frames</div>`).join('')+'</div>';
+  if(s.error)h+=`<pre style="white-space:pre-wrap;color:#f88">${s.error}</pre>`;
+  $g('gpStats').innerHTML=h;
+ }
+ async function poll(){try{const s=await (await fetch(base()+'/api/group/status')).json();render(s);
+  if(s.stage==='done'){$g('gpSheet').src=base()+'/api/group/sheet?'+Date.now();$g('gpSheet').style.display='';}
+  if(!s.running&&timer&&(s.stage==='done'||s.stage==='failed')){clearInterval(timer);timer=null;$g('gpGo').disabled=false}}catch(e){}}
+ $g('gpGo').onclick=async()=>{$g('gpGo').disabled=true;$g('gpSheet').style.display='none';
+  const r=await fetch(base()+'/api/group/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({videos:$g('gpV').value,photos:$g('gpP').value,model:$g('gpM').value})});
+  const j=await r.json();if(!j.ok){render({stage:'failed',error:j.error});$g('gpGo').disabled=false;return}
+  timer=setInterval(poll,1000);poll()};
+ window.TVGroup={poll,render};fetch(base()+'/api/group/status').then(r=>r.json()).then(s=>{render(s);if(s.running){$g('gpGo').disabled=true;timer=setInterval(poll,1000)}else if(s.stage==='done')poll()}).catch(()=>{});
+})();

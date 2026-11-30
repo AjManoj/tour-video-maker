@@ -444,6 +444,111 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         return Response(content=r.content, status_code=r.status_code,
                         media_type=r.headers.get("content-type", "application/json"))
 
+    # ---------------- frame-by-frame render (exact frames, one encode)
+    RENDERS: dict[str, Path] = {}
+
+    @app.post("/api/render/start")
+    async def render_start():
+        import uuid
+        rid = uuid.uuid4().hex[:12]
+        d = Path(tempfile.mkdtemp(prefix="tvm_render_"))
+        (d / "frames").mkdir(); (d / "src").mkdir()
+        RENDERS[rid] = d
+        return {"ok": True, "id": rid}
+
+    def _rdir(rid: str) -> Optional[Path]:
+        return RENDERS.get(rid) if re.fullmatch(r"[0-9a-f]{12}", rid or "") else None
+
+    @app.post("/api/render/{rid}/frames")
+    async def render_frames(rid: str, request: Request):
+        d = _rdir(rid)
+        if not d: return JSONResponse({"ok": False, "error": "unknown render"}, status_code=404)
+        form = await request.form()
+        n = 0
+        for key, f in form.multi_items():
+            if hasattr(f, "read") and re.fullmatch(r"\d{6}\.jpg", getattr(f, "filename", "") or ""):
+                (d / "frames" / f.filename).write_bytes(await f.read()); n += 1
+        return {"ok": True, "saved": n}
+
+    @app.post("/api/render/{rid}/file")
+    async def render_file(rid: str, key: str = Form(...), file: UploadFile = File(...)):
+        d = _rdir(rid)
+        if not d or not re.fullmatch(r"[\w-]{1,64}", key): return JSONResponse({"ok": False, "error": "bad request"}, status_code=400)
+        with open(d / "src" / key, "wb") as out: shutil.copyfileobj(file.file, out)
+        return {"ok": True}
+
+    @app.post("/api/render/{rid}/finish")
+    async def render_finish(rid: str, request: Request):
+        d = _rdir(rid)
+        if not d: return JSONResponse({"ok": False, "error": "unknown render"}, status_code=404)
+        body = await request.json()
+        fps = int(body.get("fps", 30)); crf = int(body.get("crf", 18)); total = float(body.get("total", 0))
+        exe = ffmpeg_exe()
+        if not exe: return JSONResponse({"ok": False, "error": "ffmpeg not found"}, status_code=500)
+        cmd = [exe, "-v", "error", "-y", "-framerate", str(fps), "-i", str(d / "frames" / "%06d.jpg")]
+        filt, labels, k = [], [], 1
+        for a in body.get("audio", []):
+            src = d / "src" / str(a.get("key", ""))
+            if not src.exists(): continue
+            cmd += ["-i", str(src)]
+            ms = int(float(a.get("start", 0)) * 1000); dur = float(a.get("dur", 0)); inT = float(a.get("inT", 0)); vol = float(a.get("vol", 1))
+            filt.append(f"[{k}:a]atrim={inT:.3f}:{inT + dur:.3f},asetpts=PTS-STARTPTS,afade=t=in:d=0.3,afade=t=out:st={max(0, dur - 0.4):.3f}:d=0.4,volume={vol},adelay={ms}|{ms}[a{k}]")
+            labels.append(f"[a{k}]"); k += 1
+        mus = body.get("music")
+        if mus and (d / "src" / str(mus.get("key", ""))).exists():
+            cmd += ["-stream_loop", "-1", "-i", str(d / "src" / mus["key"])]
+            filt.append(f"[{k}:a]volume={float(mus.get('vol', 0.35))},afade=t=out:st={max(0, total - 2):.3f}:d=2[a{k}]"); labels.append(f"[a{k}]"); k += 1
+        out = d / "out.mp4"
+        if labels:
+            filt.append("".join(labels) + f"amix=inputs={len(labels)}:normalize=0:duration=longest,apad,atrim=0:{total:.3f}[aout]")
+            cmd += ["-filter_complex", ";".join(filt), "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
+        cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-shortest" if not labels else "-y", str(out)]
+        r = subprocess.run([c for c in cmd if c], capture_output=True, text=True)
+        if r.returncode != 0 or not out.exists():
+            return JSONResponse({"ok": False, "error": (r.stderr or "encode failed")[-800:]}, status_code=500)
+        RENDERS.pop(rid, None)
+        return FileResponse(str(out), media_type="video/mp4", filename="render.mp4",
+                            background=BackgroundTask(lambda: shutil.rmtree(d, ignore_errors=True)))
+
+    # ---------------- day grouping with live stats
+    GROUP: dict[str, Any] = {"proc": None, "out": None}
+
+    @app.post("/api/group/run")
+    async def group_run(request: Request):
+        b = await request.json()
+        if GROUP["proc"] and GROUP["proc"].poll() is None:
+            return JSONResponse({"ok": False, "error": "a grouping job is already running"}, status_code=409)
+        vids = Path(b.get("videos", "")).expanduser()
+        if not vids.is_dir(): return JSONResponse({"ok": False, "error": "videos folder not found"}, status_code=400)
+        photos = b.get("photos") or "-"
+        out = Path(b.get("out") or tempfile.mkdtemp(prefix="tvm_group_")).expanduser(); out.mkdir(parents=True, exist_ok=True)
+        (out / "progress.json").unlink(missing_ok=True)
+        script = Path(__file__).resolve().parent / "grouping" / "group_frames.py"
+        env = dict(os.environ, EMB="siglip" if b.get("model") == "siglip" else "mobilenet")
+        GROUP["proc"] = subprocess.Popen([sys.executable, str(script), str(vids), str(photos), str(out)], env=env,
+                                         stdout=open(out / "log.txt", "w"), stderr=subprocess.STDOUT)
+        GROUP["out"] = out
+        return {"ok": True, "out": str(out)}
+
+    @app.get("/api/group/status")
+    def group_status():
+        out, p = GROUP["out"], GROUP["proc"]
+        if not out: return {"ok": True, "running": False, "stage": "idle"}
+        st: dict = {}
+        try: st = json.loads((out / "progress.json").read_text())
+        except Exception: pass
+        running = bool(p and p.poll() is None)
+        if p and not running and p.returncode not in (0, None):
+            st["stage"] = "failed"; st["error"] = (out / "log.txt").read_text()[-600:]
+        return {"ok": True, "running": running, **st}
+
+    @app.get("/api/group/sheet")
+    def group_sheet():
+        out = GROUP["out"]
+        f = out / "groups_sheet.jpg" if out else None
+        if not f or not f.exists(): return JSONResponse({"ok": False}, status_code=404)
+        return FileResponse(str(f), media_type="image/jpeg")
+
     # ---------------- static web app (last, so /api wins)
     wd = web_dir()
     if wd.exists():
