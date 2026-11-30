@@ -426,7 +426,6 @@ renderModes();
 (async()=>{try{await TV.config.load()}catch(e){}renderSettings();renderModes();
  try{await Promise.all([TV.ai.init(),TV.engines.init()])}catch(e){}renderSettings();renderModes()})();
 S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTimeout(()=>{thumbs();draw(0)},400);document.fonts?.ready.then(()=>draw(tNow));
-}
 
 // ---------- 📊 Group my day: live stats from the laptop server ----------
 (function groupPanel(){
@@ -438,7 +437,7 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
  <label>Photos folder (optional)<input id="gpP" style="width:100%" placeholder="/path/to/photos"></label>
  <label>AI model <select id="gpM"><option value="siglip">SigLIP 2 (best)</option><option value="mobilenet">MobileNetV2 (fast)</option></select></label>
  <button id="gpGo" style="margin-top:6px;width:100%;padding:6px;border-radius:8px;border:0;background:#ffb347;font-weight:600;cursor:pointer">Group my day</button>
- <div id="gpStats" style="margin-top:8px"></div><img id="gpSheet" style="width:100%;margin-top:8px;display:none;border-radius:6px"></div>`;
+ <div id="gpStats" style="margin-top:8px"></div><div id="gpPick" style="margin-top:8px"></div><img id="gpSheet" style="width:100%;margin-top:8px;display:none;border-radius:6px"></div>`;
  document.body.appendChild(box);
  const $g=id=>box.querySelector('#'+id),fmtS=s=>s==null?'–':s<60?Math.round(s)+' s':Math.floor(s/60)+' min '+Math.round(s%60)+' s';
  $g('gpMin').onclick=()=>{const b=$g('gpBody');b.style.display=b.style.display==='none'?'':'none'};
@@ -452,16 +451,34 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
    +row('Overall',pct+'%')+row('AI embeddings done',s.emb_done??0)+row('Speed',s.frames_per_sec?s.frames_per_sec+' frames/s':'–')
    +row('Scene cuts',s.scenes??0)+row('Segments',s.segments??0)+row('Elapsed',fmtS(s.elapsed))+row('Time left (est.)',fmtS(left))
    +(s.groups?row('Groups found',s.groups):'');
-  if(s.group_list)h+='<div style="margin-top:6px">'+s.group_list.map(g=>`<div>Group ${g.group} · ${g.start} · ${g.distinct} distinct / ${g.frames} frames</div>`).join('')+'</div>';
+  if(s.group_list)h+='<div style="margin-top:6px">'+s.group_list.map(g=>`<div>${g.group}. <b>${g.name||"Group"}</b> · ${g.start} · ${g.distinct} distinct / ${g.frames} frames</div>`).join('')+'</div>';
   if(s.error)h+=`<pre style="white-space:pre-wrap;color:#f88">${s.error}</pre>`;
   $g('gpStats').innerHTML=h;
  }
  async function poll(){try{const s=await (await fetch(base()+'/api/group/status')).json();render(s);
-  if(s.stage==='done'){$g('gpSheet').src=base()+'/api/group/sheet?'+Date.now();$g('gpSheet').style.display='';}
+  if(s.stage==='done'){$g('gpSheet').src=base()+'/api/group/sheet?'+Date.now();$g('gpSheet').style.display='';if(!$g('gpPick').dataset.ok)showPick(s)}
   if(!s.running&&timer&&(s.stage==='done'||s.stage==='failed')){clearInterval(timer);timer=null;$g('gpGo').disabled=false}}catch(e){}}
  $g('gpGo').onclick=async()=>{$g('gpGo').disabled=true;$g('gpSheet').style.display='none';
   const r=await fetch(base()+'/api/group/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({videos:$g('gpV').value,photos:$g('gpP').value,model:$g('gpM').value})});
   const j=await r.json();if(!j.ok){render({stage:'failed',error:j.error});$g('gpGo').disabled=false;return}
   timer=setInterval(poll,1000);poll()};
- window.TVGroup={poll,render};fetch(base()+'/api/group/status').then(r=>r.json()).then(s=>{render(s);if(s.running){$g('gpGo').disabled=true;timer=setInterval(poll,1000)}else if(s.stage==='done')poll()}).catch(()=>{});
+ 
+ // choose groups → their best clips become steps in the video
+ function showPick(s){const L=s.group_list||[];if(!L.length)return;$g('gpPick').dataset.ok=1;
+  $g('gpPick').innerHTML='<b>Pick moments for the video</b>'+L.map(g=>`<label style="display:block"><input type="checkbox" data-g="${g.group}" data-step="${g.step||'explore'}" data-name="${g.name||''}" ${g.frames>1||g.distinct>0?'checked':''}> ${g.group}. ${g.name||'Group'} · ${g.start}</label>`).join('')
+   +'<label>Clip length <input id="gpClip" type="number" value="3.5" step="0.5" min="1.5" max="8" style="width:60px"> s</label><button id="gpAdd" style="margin-top:6px;width:100%;padding:6px;border-radius:8px;border:0;background:#7bd389;font-weight:600;cursor:pointer">➕ Add selected moments to the video</button>';
+  $g('gpAdd').onclick=addPicked}
+ async function addPicked(){const boxes=[...box.querySelectorAll('#gpPick input[data-g]:checked')];if(!boxes.length)return;$g('gpAdd').disabled=true;snap();
+  const clip=+$g('gpClip').value||3.5,steps=[];let k=0;
+  for(const b of boxes){k++;status(`🎬 Getting best clip ${k}/${boxes.length} (${b.dataset.name})…`);
+   const r=await fetch(base()+`/api/group/media?group=${b.dataset.g}&clip=${clip}`);if(!r.ok)continue;
+   const blob=await r.blob(),fn=(r.headers.get('content-disposition')||'').match(/filename="?([^";]+)/),name=fn?fn[1]:`g${b.dataset.g}`;
+   const f=new File([blob],name,{type:blob.type,lastModified:Date.now()}),kind=blob.type.startsWith('video')?'video':'image';
+   const m=M(URL.createObjectURL(f),kind,kind==='video'?{inT:0,dur:clip}:{});FILES.set(m.src,f);load(m);
+   const type=TYPES[b.dataset.step]?b.dataset.step:'explore',last=steps[steps.length-1];
+   if(last&&last.type===type)last.media.push(m);else steps.push(mk(type,{media:[m]}))}
+  for(const st of steps)S.steps.push(st);commit();$g('gpAdd').disabled=false;
+  status(`Added ${steps.length} steps from ${boxes.length} moments. Edit captions, then Export.`)}
+ window.TVGroup={poll,render,showPick,addPicked};fetch(base()+'/api/group/status').then(r=>r.json()).then(s=>{render(s);if(s.running){$g('gpGo').disabled=true;timer=setInterval(poll,1000)}else if(s.stage==='done')poll()}).catch(()=>{});
 })();
+}

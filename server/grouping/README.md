@@ -18,3 +18,9 @@ Put model files in `server/grouping/models/` (not in git):
 - `POST /api/group/run` `{videos, photos?, out?, model: "siglip"|"mobilenet"}`
 - `GET /api/group/status`: live progress JSON
 - `GET /api/group/sheet`: contact sheet, one row per group
+- `GET /api/group/result`: groups with names, step types and best shots
+- `GET /api/group/media?group=N&clip=3.5`: best shot of a group (photo, or a clip cut from the original)
+
+The analysis is saved per videos folder in `~/.tour_video_maker/groups/`, so re-grouping takes seconds.
+With SigLIP 2, add `siglip2_text_q.onnx` (`onnx/text_model_quantized.onnx`) and `siglip2_tokenizer.json`
+(`tokenizer.json`) to name groups automatically (airport, plane, beach, dinner, live music…).

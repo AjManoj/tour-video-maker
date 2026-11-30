@@ -521,10 +521,14 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         vids = Path(b.get("videos", "")).expanduser()
         if not vids.is_dir(): return JSONResponse({"ok": False, "error": "videos folder not found"}, status_code=400)
         photos = b.get("photos") or "-"
-        out = Path(b.get("out") or tempfile.mkdtemp(prefix="tvm_group_")).expanduser(); out.mkdir(parents=True, exist_ok=True)
+        import hashlib
+        key = hashlib.sha1(str(vids.resolve()).encode()).hexdigest()[:12]
+        out = Path(b.get("out") or Path.home() / ".tour_video_maker" / "groups" / key).expanduser(); out.mkdir(parents=True, exist_ok=True)
+        for old in out.glob("clip_g*.mp4"): old.unlink(missing_ok=True)
         (out / "progress.json").unlink(missing_ok=True)
         script = Path(__file__).resolve().parent / "grouping" / "group_frames.py"
-        env = dict(os.environ, EMB="siglip" if b.get("model") == "siglip" else "mobilenet")
+        env = dict(os.environ, EMB="siglip" if b.get("model") == "siglip" else "mobilenet",
+                   REGROUP="1" if b.get("reuse", True) else "0", GROUP_PARAMS=json.dumps(b.get("params") or {}))
         GROUP["proc"] = subprocess.Popen([sys.executable, str(script), str(vids), str(photos), str(out)], env=env,
                                          stdout=open(out / "log.txt", "w"), stderr=subprocess.STDOUT)
         GROUP["out"] = out
@@ -541,6 +545,42 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         if p and not running and p.returncode not in (0, None):
             st["stage"] = "failed"; st["error"] = (out / "log.txt").read_text()[-600:]
         return {"ok": True, "running": running, **st}
+
+    @app.get("/api/group/result")
+    def group_result():
+        out = GROUP["out"]
+        f = out / "groups.json" if out else None
+        if not f or not f.exists(): return JSONResponse({"ok": False, "error": "no result yet"}, status_code=404)
+        return JSONResponse(json.loads(f.read_text()))
+
+    @app.get("/api/group/media")
+    def group_media(group: int, rank: int = 0, clip: float = 3.5):
+        """Best shot of a group as a file: a photo, or a clip cut from the original video around the best moment."""
+        out = GROUP["out"]
+        if not out or not (out / "groups.json").exists(): return JSONResponse({"ok": False}, status_code=404)
+        res = json.loads((out / "groups.json").read_text())
+        g = next((x for x in res["groups"] if x["group"] == group), None)
+        if not g or rank >= len(g["best"]): return JSONResponse({"ok": False, "error": "no such group"}, status_code=404)
+        b = g["best"][rank]
+        dates = [m.group(1) for n in os.listdir(res["videos_dir"]) for m in [re.match(r"(20\d{6})_", n)] if m]
+        day = dates[0] if dates else "20000101"
+        hh = int(b.get("clock", 0)); stamp = f"{day}_{hh//3600:02d}{hh%3600//60:02d}{hh%60:02d}"
+        if b["kind"] == "photo":
+            src = Path(res["photos_dir"] or "") / b["src"]
+            return FileResponse(str(src), media_type="image/jpeg", filename=f"{stamp}_g{group}.jpg")
+        src = Path(res["videos_dir"]) / b["src"]
+        exe = ffmpeg_exe()
+        dur = float(subprocess.run([shutil.which("ffprobe") or "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(src)],
+                                   capture_output=True, text=True).stdout.strip() or 0)
+        st = max(0.0, float(b["t"]) - clip * 0.4)
+        if dur > 0: st = min(st, max(0.0, dur - clip))
+        dst = out / f"clip_g{group}_{rank}.mp4"
+        if not dst.exists():
+            r = subprocess.run([exe, "-v", "error", "-y", "-ss", f"{st:.3f}", "-i", str(src), "-t", f"{clip:.3f}", "-c:v", "libx264", "-preset", "fast",
+                                "-crf", "17", "-vf", "scale='min(1080,iw)':-2", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dst)],
+                               capture_output=True, text=True)
+            if r.returncode != 0: return JSONResponse({"ok": False, "error": r.stderr[-400:]}, status_code=500)
+        return FileResponse(str(dst), media_type="video/mp4", filename=f"{stamp}_g{group}.mp4")
 
     @app.get("/api/group/sheet")
     def group_sheet():

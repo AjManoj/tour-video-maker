@@ -6,3 +6,4 @@ imagehash
 scenedetect
 ruptures
 scikit-learn>=1.3
+tokenizers
