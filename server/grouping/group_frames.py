@@ -135,6 +135,15 @@ else:
 P = dict(dedupe_cos=0.93 if MODEL == "siglip" else 0.80, phash=10, min_cluster=2, time_w=0.8 if MODEL == "siglip" else 0.35, leaf=MODEL == "siglip", split_cos=0.75 if MODEL == "siglip" else 0.0)
 try: P.update(json.loads(os.environ.get("GROUP_PARAMS", "{}")))
 except Exception: pass
+P.setdefault("family", 3)
+if any("faces2" not in it for it in items):
+    prog(stage="counting faces (sharper check)")
+    fd2 = cv2.FaceDetectorYN.create(f"{HERE}/models/yunet.onnx", "", (320, 320), 0.6)
+    for it in items:
+        im = cv2.resize(it["img"], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        fd2.setInputSize((im.shape[1], im.shape[0])); _, f = fd2.detect(im)
+        it["faces2"] = 0 if f is None else len(f)
+    pickle.dump(([dict(it, img=cv2.imencode(".jpg", it["img"], [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()) for it in items], stats), open(CACHE, "wb"))
 prog(stage="grouping (HDBSCAN)", file="", params=P)
 # 4) one row per segment (mean embedding), then HDBSCAN across all clips + photos, with time as a hint
 segs = {}
@@ -157,12 +166,27 @@ for g in set(lab.tolist()):
         c = X[rest].mean(0); c /= np.linalg.norm(c)
         if float(X[i] @ c) < P["split_cos"]: lab[i] = nxt; nxt += 1
 
+def why(u, cands, fam):
+    """Plain-language reason a candidate scored the way it did (faces are counted, not recognised)."""
+    p = u["parts"]; r = []
+    if p["all_family"]: r.append(f"{p['faces']} faces, enough for all {fam} of you")
+    elif p["faces"]: r.append(f"{p['faces']} face{'s' if p['faces'] > 1 else ''} in the shot")
+    else: r.append("no faces found (scenery)")
+    if p["sharp"] >= max(c["parts"]["sharp"] for c in cands) - 1e-6: r.append("sharpest of the candidates")
+    elif p["sharp"] >= 0.6: r.append("sharp")
+    elif p["sharp"] < 0.3: r.append("a bit blurry")
+    r.append("good light" if p["light"] >= 0.7 else "OK light" if p["light"] >= 0.45 else "dark or too bright")
+    return ", ".join(r)
+
 # 5) inside each group: drop look-alikes (phash), rank by quality, keep the best
 groups = []
 for g in sorted(set(lab), key=lambda g: min(clock[lab == g])):
     mem = [it for k, l in zip(keys, lab) if l == g for it in segs[k]]
-    smax = max(1.0, max(m["sharp"] for m in mem))
-    for m in mem: m["score"] = 0.45 * min(1, m["sharp"] / smax) + 0.25 * m["light"] + 0.3 * min(1, m["faces"] / 2)
+    smax = max(1.0, max(m["sharp"] for m in mem)); fam = max(1, int(P["family"]))
+    for m in mem:
+        nf = m.get("faces2", m["faces"]); sh = min(1, m["sharp"] / smax); fs = min(1, nf / fam)
+        m["parts"] = dict(sharp=round(sh, 2), light=round(m["light"], 2), faces=nf, face_score=round(fs, 2), all_family=nf >= fam)
+        m["score"] = 0.35 * sh + 0.15 * m["light"] + 0.4 * fs + (0.1 if nf >= fam else 0)
     mem.sort(key=lambda m: -m["score"])
     uniq = []
     for m in mem:
@@ -170,7 +194,8 @@ for g in sorted(set(lab), key=lambda g: min(clock[lab == g])):
     hh = int(min(m["clock"] for m in mem)); groups.append(dict(
         group=len(groups) + 1, start=f"{hh//3600:02d}:{hh%3600//60:02d}", frames=len(mem), distinct=len(uniq),
         segments=len({m['seg'] for m in mem}), sources=sorted({m["src"] for m in mem}),
-        best=[dict(src=u["src"], kind=u["kind"], t=round(u["t"], 2), clock=int(u["clock"]), score=round(u["score"], 3), faces=u["faces"]) for u in uniq[:6]],
+        best=[dict(src=u["src"], kind=u["kind"], t=round(u["t"], 2), clock=int(u["clock"]), score=round(u["score"], 3),
+                   faces=u["parts"]["faces"], parts=u["parts"], why=why(u, uniq[:6], fam)) for u in uniq[:6]],
         _imgs=[u["img"] for u in uniq[:6]], _embs=[m["emb"] for m in mem]))
 
 
@@ -200,6 +225,11 @@ if USE_SIGLIP and os.path.exists(TXT) and groups:
 else:
     for g in groups: g.pop("_embs", None)
 
+os.makedirs(f"{OUT}/thumbs", exist_ok=True)
+for g in groups:
+    for k, im in enumerate(g["_imgs"]):
+        cv2.imwrite(f"{OUT}/thumbs/g{g['group']}_{k}.jpg", cv2.resize(im, (int(im.shape[1] * 220 / im.shape[0]), 220)), [cv2.IMWRITE_JPEG_QUALITY, 82])
+
 # contact sheet: one row per group
 TH = 150
 rows = []
@@ -212,6 +242,6 @@ for g in groups:
 Wmax = max(r.shape[1] for r in rows)
 sheet = np.vstack([np.hstack([r, np.zeros((TH, Wmax - r.shape[1], 3), np.uint8)]) for r in rows])
 cv2.imwrite(f"{OUT}/groups_sheet.jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 85])
-json.dump(dict(stats=stats, groups=groups, videos_dir=os.path.abspath(VDIR), photos_dir=os.path.abspath(PDIR) if PDIR != "-" else None), open(f"{OUT}/groups.json", "w"), indent=1)
+json.dump(dict(stats=stats, params=P, groups=groups, videos_dir=os.path.abspath(VDIR), photos_dir=os.path.abspath(PDIR) if PDIR != "-" else None), open(f"{OUT}/groups.json", "w"), indent=1)
 print(json.dumps(stats)); print("groups:", len(groups), [(g["group"], g["start"], g["frames"], g["distinct"]) for g in groups])
 prog(stage="done", groups=len(groups), group_list=[dict(group=g['group'], name=g.get('name'), step=g.get('step'), start=g['start'], frames=g['frames'], distinct=g['distinct']) for g in groups])

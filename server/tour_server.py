@@ -553,6 +553,13 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         if not f or not f.exists(): return JSONResponse({"ok": False, "error": "no result yet"}, status_code=404)
         return JSONResponse(json.loads(f.read_text()))
 
+    @app.get("/api/group/thumb")
+    def group_thumb(group: int, rank: int = 0):
+        out = GROUP["out"]
+        f = out / "thumbs" / f"g{int(group)}_{int(rank)}.jpg" if out else None
+        if not f or not f.exists(): return JSONResponse({"ok": False}, status_code=404)
+        return FileResponse(str(f), media_type="image/jpeg")
+
     @app.get("/api/group/media")
     def group_media(group: int, rank: int = 0, clip: float = 3.5):
         """Best shot of a group as a file: a photo, or a clip cut from the original video around the best moment."""
@@ -574,7 +581,7 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
                                    capture_output=True, text=True).stdout.strip() or 0)
         st = max(0.0, float(b["t"]) - clip * 0.4)
         if dur > 0: st = min(st, max(0.0, dur - clip))
-        dst = out / f"clip_g{group}_{rank}.mp4"
+        dst = out / f"clip_g{group}_{rank}_{clip:g}.mp4"
         if not dst.exists():
             r = subprocess.run([exe, "-v", "error", "-y", "-ss", f"{st:.3f}", "-i", str(src), "-t", f"{clip:.3f}", "-c:v", "libx264", "-preset", "fast",
                                 "-crf", "17", "-vf", "scale='min(1080,iw)':-2", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dst)],

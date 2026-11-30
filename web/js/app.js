@@ -464,14 +464,30 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
   timer=setInterval(poll,1000);poll()};
  
  // choose groups → their best clips become steps in the video
- function showPick(s){const L=s.group_list||[];if(!L.length)return;$g('gpPick').dataset.ok=1;
-  $g('gpPick').innerHTML='<b>Pick moments for the video</b>'+L.map(g=>`<label style="display:block"><input type="checkbox" data-g="${g.group}" data-step="${g.step||'explore'}" data-name="${g.name||''}" ${g.frames>1||g.distinct>0?'checked':''}> ${g.group}. ${g.name||'Group'} · ${g.start}</label>`).join('')
+ async function showPick(s){$g('gpPick').dataset.ok=1;let R;try{R=await (await fetch(base()+'/api/group/result')).json()}catch(e){return}
+  const G=R.groups||[];if(!G.length)return;
+  const pct=x=>Math.round(100*x)+'%';
+  $g('gpPick').innerHTML='<b>Pick moments for the video</b><div style="color:#9aa;margin:2px 0 6px">Tick a moment to use it. Click a candidate to choose the shot; ★ marks the one the app picked, and why.</div>'+G.map(g=>`
+   <div style="border-top:1px solid #2c3444;padding:6px 0" data-grp="${g.group}" data-rank="0">
+    <label><input type="checkbox" data-g="${g.group}" data-step="${g.step||'explore'}" data-name="${g.name||''}" ${g.frames>1?'checked':''}> <b>${g.group}. ${g.name||'Group'}</b> · ${g.start} · ${g.distinct} distinct of ${g.frames}</label>
+    <div style="display:flex;gap:4px;overflow-x:auto;margin-top:4px">${g.best.map((c,k)=>`
+     <div class="gpC" data-k="${k}" title="${c.why}" style="flex:0 0 auto;cursor:pointer;border:2px solid ${k?'transparent':'#ffb347'};border-radius:6px;padding:2px;text-align:center;font-size:11px">
+      <img src="${base()}/api/group/thumb?group=${g.group}&rank=${k}" style="height:90px;border-radius:4px;display:block">
+      ${k?'':'★ '}👥${c.parts?c.parts.faces:c.faces} · ${pct(c.score)}</div>`).join('')}</div>
+    <div class="gpWhy" style="color:#cfd6e4;font-size:12px;margin-top:3px">★ Picked: ${g.best[0].why} · score ${pct(g.best[0].score)}</div>
+    <div class="gpParts" style="color:#9aa;font-size:11px">${parts(g.best[0])}</div></div>`).join('')
    +'<label>Clip length <input id="gpClip" type="number" value="3.5" step="0.5" min="1.5" max="8" style="width:60px"> s</label><button id="gpAdd" style="margin-top:6px;width:100%;padding:6px;border-radius:8px;border:0;background:#7bd389;font-weight:600;cursor:pointer">➕ Add selected moments to the video</button>';
+  function parts(c){const p=c.parts||{};return `Score = sharpness ${pct(p.sharp||0)} ×35% + light ${pct(p.light||0)} ×15% + faces ${p.faces??c.faces}/${(R.params||{}).family||3} ×40%${p.all_family?' + 10% all-family bonus':''}`}
+  box.querySelectorAll('[data-grp]').forEach(row=>{const g=G.find(x=>x.group==row.dataset.grp);
+   row.querySelectorAll('.gpC').forEach(el=>el.onclick=()=>{const k=+el.dataset.k,c=g.best[k];row.dataset.rank=k;
+    row.querySelectorAll('.gpC').forEach(e=>e.style.borderColor=e===el?'#7bd389':'transparent');if(k===0)el.style.borderColor='#ffb347';
+    row.querySelector('.gpWhy').textContent=(k?'You chose: ':'★ Picked: ')+c.why+' · score '+pct(c.score)+(k?' (app’s pick scored '+pct(g.best[0].score)+')':'');
+    row.querySelector('.gpParts').textContent=parts(c);row.querySelector('input[data-g]').checked=true})});
   $g('gpAdd').onclick=addPicked}
  async function addPicked(){const boxes=[...box.querySelectorAll('#gpPick input[data-g]:checked')];if(!boxes.length)return;$g('gpAdd').disabled=true;snap();
   const clip=+$g('gpClip').value||3.5,steps=[];let k=0;
   for(const b of boxes){k++;status(`🎬 Getting best clip ${k}/${boxes.length} (${b.dataset.name})…`);
-   const r=await fetch(base()+`/api/group/media?group=${b.dataset.g}&clip=${clip}`);if(!r.ok)continue;
+   const rank=b.closest('[data-grp]')?.dataset.rank||0;const r=await fetch(base()+`/api/group/media?group=${b.dataset.g}&rank=${rank}&clip=${clip}`);if(!r.ok)continue;
    const blob=await r.blob(),fn=(r.headers.get('content-disposition')||'').match(/filename="?([^";]+)/),name=fn?fn[1]:`g${b.dataset.g}`;
    const f=new File([blob],name,{type:blob.type,lastModified:Date.now()}),kind=blob.type.startsWith('video')?'video':'image';
    const m=M(URL.createObjectURL(f),kind,kind==='video'?{inT:0,dur:clip}:{});FILES.set(m.src,f);load(m);
