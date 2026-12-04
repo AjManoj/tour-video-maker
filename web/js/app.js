@@ -431,7 +431,7 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
 (function groupPanel(){
  const base=()=>(TV.config.get('engines.providers.python.url','')||'').replace(/\/$/,'');
  const box=document.createElement('div');box.id='grpPanel';
- box.style.cssText='position:fixed;right:12px;bottom:12px;width:330px;max-height:80vh;overflow:auto;background:#141821;color:#e8ecf3;border:1px solid #2c3444;border-radius:12px;padding:12px;font:13px system-ui;z-index:50;box-shadow:0 8px 30px #0008';
+ box.style.cssText='display:none;position:fixed;right:12px;bottom:12px;width:330px;max-height:80vh;overflow:auto;background:#141821;color:#e8ecf3;border:1px solid #2c3444;border-radius:12px;padding:12px;font:13px system-ui;z-index:50;box-shadow:0 8px 30px #0008';
  box.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center"><b>📊 Group my day</b><button id="gpMin" style="background:none;border:0;color:#9aa;cursor:pointer">–</button></div>
  <div id="gpBody"><label>Videos folder<input id="gpV" style="width:100%" placeholder="/path/to/videos"></label>
  <label>Photos folder (optional)<input id="gpP" style="width:100%" placeholder="/path/to/photos"></label>
@@ -509,6 +509,6 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
    if(last&&last.type===type)last.media.push(m);else steps.push(mk(type,{media:[m]}))}
   for(const st of steps)S.steps.push(st);commit();$g('gpAdd').disabled=false;
   status(`Added ${steps.length} steps from ${boxes.length} moments. Edit captions, then Export.`)}
- window.TVGroup={poll,render,showPick,addPicked};fetch(base()+'/api/group/status').then(r=>r.json()).then(s=>{render(s);if(s.running){$g('gpGo').disabled=true;timer=setInterval(poll,1000)}else if(s.stage==='done')poll()}).catch(()=>{});
+ window.TVGroup={poll,render,showPick,addPicked};fetch(base()+'/api/group/status').then(r=>r.json()).then(s=>{if(!s||!s.ok)return;box.style.display='';render(s);if(s.running){$g('gpGo').disabled=true;timer=setInterval(poll,1000)}else if(s.stage==='done')poll()}).catch(()=>{});
 })();
 }
