@@ -528,7 +528,8 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         (out / "progress.json").unlink(missing_ok=True)
         script = Path(__file__).resolve().parent / "grouping" / "group_frames.py"
         env = dict(os.environ, EMB="siglip" if b.get("model") == "siglip" else "mobilenet",
-                   REGROUP="1" if b.get("reuse", True) else "0", GROUP_PARAMS=json.dumps(b.get("params") or {}))
+                   REGROUP="1" if b.get("reuse", True) else "0", GROUP_PARAMS=json.dumps(b.get("params") or {}),
+                   FAMILY_FILE=str(FAMILY_FILE))
         GROUP["proc"] = subprocess.Popen([sys.executable, str(script), str(vids), str(photos), str(out)], env=env,
                                          stdout=open(out / "log.txt", "w"), stderr=subprocess.STDOUT)
         GROUP["out"] = out
@@ -559,6 +560,45 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         f = out / "thumbs" / f"g{int(group)}_{int(rank)}.jpg" if out else None
         if not f or not f.exists(): return JSONResponse({"ok": False}, status_code=404)
         return FileResponse(str(f), media_type="image/jpeg")
+
+    FAMILY_FILE = Path(os.environ.get("FAMILY_FILE") or Path.home() / ".tour_video_maker" / "family.json")
+
+    @app.get("/api/group/person_thumb")
+    def group_person_thumb(id: int, k: int = 0):
+        out = GROUP["out"]
+        f = out / "people" / f"p{int(id)}_{int(k)}.jpg" if out else None
+        if not f or not f.exists(): return JSONResponse({"ok": False}, status_code=404)
+        return FileResponse(str(f), media_type="image/jpeg")
+
+    @app.get("/api/family")
+    def family_get():
+        if not FAMILY_FILE.exists(): return {"ok": True, "members": []}
+        fam = json.loads(FAMILY_FILE.read_text())
+        return {"ok": True, "members": [{"label": m["label"], "faces": len(m.get("feats", []))} for m in fam.get("members", [])]}
+
+    @app.delete("/api/family")
+    def family_reset():
+        FAMILY_FILE.unlink(missing_ok=True); return {"ok": True}
+
+    @app.post("/api/family")
+    async def family_save(request: Request):
+        """assign: {person_id: "Family 1" | null}. Saves face features (not photos) on this computer only, then re-picks."""
+        import numpy as np
+        b = await request.json(); out = GROUP["out"]
+        if not out or not (out / "people" / "face_feats.npy").exists():
+            return JSONResponse({"ok": False, "error": "run Group my day first"}, status_code=400)
+        FX = np.load(out / "people" / "face_feats.npy"); pl = np.array(json.loads((out / "people" / "face_cluster.json").read_text()))
+        cr = json.loads((out / "people" / "cluster_rank.json").read_text()); rank2c = {v: int(k) for k, v in cr.items()}
+        fam = json.loads(FAMILY_FILE.read_text()) if FAMILY_FILE.exists() else {"members": [], "threshold": 0.40}
+        mem = {m["label"]: m for m in fam["members"]}
+        for pid, lab in (b.get("assign") or {}).items():
+            if not lab or int(pid) not in rank2c: continue
+            lab = str(lab)[:40]; feats = FX[pl == rank2c[int(pid)]]
+            m = mem.setdefault(lab, {"label": lab, "feats": []})
+            m["feats"] = (m["feats"] + [list(map(float, v)) for v in feats])[-120:]
+        fam["members"] = list(mem.values())
+        FAMILY_FILE.parent.mkdir(parents=True, exist_ok=True); FAMILY_FILE.write_text(json.dumps(fam))
+        return {"ok": True, "members": [{"label": m["label"], "faces": len(m["feats"])} for m in fam["members"]]}
 
     @app.get("/api/group/media")
     def group_media(group: int, rank: int = 0, clip: float = 3.5):

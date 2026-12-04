@@ -24,3 +24,10 @@ Put model files in `server/grouping/models/` (not in git):
 The analysis is saved per videos folder in `~/.tour_video_maker/groups/`, so re-grouping takes seconds.
 With SigLIP 2, add `siglip2_text_q.onnx` (`onnx/text_model_quantized.onnx`) and `siglip2_tokenizer.json`
 (`tokenizer.json`) to name groups automatically (airport, plane, beach, dinner, live music…).
+
+## Family recognition (optional, local only)
+Add `sface.onnx` (OpenCV Zoo `face_recognition_sface_2021dec.onnx`) to `models/`.
+Group my day then groups every face of the day into people. In the app's **Who's who** section, mark which
+people are your family; the app saves face *features* (numbers, no photos) to `~/.tour_video_maker/family.json`
+on this computer and recognises you on later trips. Shots are then scored by family members recognised,
+not by any faces (strangers and bands no longer count). `DELETE /api/family` forgets them.

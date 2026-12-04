@@ -437,7 +437,7 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
  <label>Photos folder (optional)<input id="gpP" style="width:100%" placeholder="/path/to/photos"></label>
  <label>AI model <select id="gpM"><option value="siglip">SigLIP 2 (best)</option><option value="mobilenet">MobileNetV2 (fast)</option></select></label>
  <button id="gpGo" style="margin-top:6px;width:100%;padding:6px;border-radius:8px;border:0;background:#ffb347;font-weight:600;cursor:pointer">Group my day</button>
- <div id="gpStats" style="margin-top:8px"></div><div id="gpPick" style="margin-top:8px"></div><img id="gpSheet" style="width:100%;margin-top:8px;display:none;border-radius:6px"></div>`;
+ <div id="gpStats" style="margin-top:8px"></div><div id="gpWho" style="margin-top:8px"></div><div id="gpPick" style="margin-top:8px"></div><img id="gpSheet" style="width:100%;margin-top:8px;display:none;border-radius:6px"></div>`;
  document.body.appendChild(box);
  const $g=id=>box.querySelector('#'+id),fmtS=s=>s==null?'–':s<60?Math.round(s)+' s':Math.floor(s/60)+' min '+Math.round(s%60)+' s';
  $g('gpMin').onclick=()=>{const b=$g('gpBody');b.style.display=b.style.display==='none'?'':'none'};
@@ -464,7 +464,21 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
   timer=setInterval(poll,1000);poll()};
  
  // choose groups → their best clips become steps in the video
+ async function showWho(R){const P=R.people||[];if(!P.length){$g('gpWho').innerHTML='';return}
+  const opts=['Family 1','Family 2','Family 3','Family 4'];
+  $g('gpWho').innerHTML=`<b>👨‍👩‍👧 Who's who</b><div style="color:#9aa;margin:2px 0 6px">${R.family_set?'Your family is recognised. Fix any person below if needed.':'Mark which people are your family, so the app prefers shots with all of you.'} Face data stays on this computer.</div>`
+   +P.map(p=>`<div style="display:flex;align-items:center;gap:6px;padding:3px 0;border-top:1px solid #2c3444">
+     <div style="display:flex;gap:2px">${Array.from({length:p.samples},(_,k)=>`<img src="${base()}/api/group/person_thumb?id=${p.id}&k=${k}" style="width:34px;height:34px;border-radius:4px;object-fit:cover">`).join('')}</div>
+     <select data-pid="${p.id}" style="margin-left:auto"><option value="">Not family</option>${opts.map(o=>`<option ${p.member===o?'selected':''}>${o}</option>`).join('')}</select>
+     <span style="color:#9aa;font-size:11px">${p.faces}</span></div>`).join('')
+   +'<button id="gpFam" style="margin-top:6px;width:100%;padding:6px;border-radius:8px;border:0;background:#8ab4f8;font-weight:600;cursor:pointer">💾 Save family & re-pick shots</button>';
+  $g('gpFam').onclick=async()=>{const assign={};box.querySelectorAll('#gpWho select[data-pid]').forEach(x=>{if(x.value)assign[x.dataset.pid]=x.value});
+   if(!Object.keys(assign).length){status('Pick at least one family member.');return}
+   $g('gpFam').disabled=true;const r=await (await fetch(base()+'/api/family',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({assign})})).json();
+   if(!r.ok){status(r.error);$g('gpFam').disabled=false;return}
+   status('Saved family ('+r.members.map(m=>m.label).join(', ')+'). Re-picking shots…');$g('gpPick').dataset.ok='';$g('gpPick').innerHTML='';$g('gpGo').click()}}
  async function showPick(s){$g('gpPick').dataset.ok=1;let R;try{R=await (await fetch(base()+'/api/group/result')).json()}catch(e){return}
+  showWho(R);
   const G=R.groups||[];if(!G.length)return;
   const pct=x=>Math.round(100*x)+'%';
   $g('gpPick').innerHTML='<b>Pick moments for the video</b><div style="color:#9aa;margin:2px 0 6px">Tick a moment to use it. Click a candidate to choose the shot; ★ marks the one the app picked, and why.</div>'+G.map(g=>`
@@ -473,11 +487,11 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
     <div style="display:flex;gap:4px;overflow-x:auto;margin-top:4px">${g.best.map((c,k)=>`
      <div class="gpC" data-k="${k}" title="${c.why}" style="flex:0 0 auto;cursor:pointer;border:2px solid ${k?'transparent':'#ffb347'};border-radius:6px;padding:2px;text-align:center;font-size:11px">
       <img src="${base()}/api/group/thumb?group=${g.group}&rank=${k}" style="height:90px;border-radius:4px;display:block">
-      ${k?'':'★ '}👥${c.parts?c.parts.faces:c.faces} · ${pct(c.score)}</div>`).join('')}</div>
+      ${k?'':'★ '}${c.parts&&c.parts.recognised?'👨‍👩‍👧'+(c.parts.family||[]).length:'👥'+(c.parts?c.parts.faces:c.faces)} · ${pct(c.score)}</div>`).join('')}</div>
     <div class="gpWhy" style="color:#cfd6e4;font-size:12px;margin-top:3px">★ Picked: ${g.best[0].why} · score ${pct(g.best[0].score)}</div>
     <div class="gpParts" style="color:#9aa;font-size:11px">${parts(g.best[0])}</div></div>`).join('')
    +'<label>Clip length <input id="gpClip" type="number" value="3.5" step="0.5" min="1.5" max="8" style="width:60px"> s</label><button id="gpAdd" style="margin-top:6px;width:100%;padding:6px;border-radius:8px;border:0;background:#7bd389;font-weight:600;cursor:pointer">➕ Add selected moments to the video</button>';
-  function parts(c){const p=c.parts||{};return `Score = sharpness ${pct(p.sharp||0)} ×35% + light ${pct(p.light||0)} ×15% + faces ${p.faces??c.faces}/${(R.params||{}).family||3} ×40%${p.all_family?' + 10% all-family bonus':''}`}
+  function parts(c){const p=c.parts||{};return `Score = sharpness ${pct(p.sharp||0)} ×35% + light ${pct(p.light||0)} ×15% + ${p.recognised?'family recognised '+(p.family||[]).length:'faces '+(p.faces??c.faces)}/${(R.params||{}).family||3} ×40%${p.all_family?' + 10% all-family bonus':''}`}
   box.querySelectorAll('[data-grp]').forEach(row=>{const g=G.find(x=>x.group==row.dataset.grp);
    row.querySelectorAll('.gpC').forEach(el=>el.onclick=()=>{const k=+el.dataset.k,c=g.best[k];row.dataset.rank=k;
     row.querySelectorAll('.gpC').forEach(e=>e.style.borderColor=e===el?'#7bd389':'transparent');if(k===0)el.style.borderColor='#ffb347';

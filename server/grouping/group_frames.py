@@ -144,6 +144,62 @@ if any("faces2" not in it for it in items):
         fd2.setInputSize((im.shape[1], im.shape[0])); _, f = fd2.detect(im)
         it["faces2"] = 0 if f is None else len(f)
     pickle.dump(([dict(it, img=cv2.imencode(".jpg", it["img"], [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()) for it in items], stats), open(CACHE, "wb"))
+# --- faces → people (local face recognition with OpenCV SFace) ---
+FAMILY_FILE = os.environ.get("FAMILY_FILE") or os.path.expanduser("~/.tour_video_maker/family.json")
+SFACE = f"{HERE}/models/sface.onnx"
+people, FAM = [], None
+if os.path.exists(SFACE):
+    if any("face_feats" not in it for it in items):
+        prog(stage="recognising faces")
+        fdr = cv2.FaceDetectorYN.create(f"{HERE}/models/yunet.onnx", "", (320, 320), 0.6)
+        rec = cv2.FaceRecognizerSF.create(SFACE, "")
+        for it in items:
+            im = cv2.resize(it["img"], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            fdr.setInputSize((im.shape[1], im.shape[0])); _, f = fdr.detect(im)
+            it["face_feats"], it["face_crops"] = [], []
+            for r in ([] if f is None else f):
+                if r[2] < 36 or r[3] < 36: continue  # too small to recognise
+                a = rec.alignCrop(im, r); v = rec.feature(a).ravel(); v = v / np.linalg.norm(v)
+                it["face_feats"].append(v.astype(np.float32)); it["face_crops"].append(cv2.imencode(".jpg", a, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes())
+        pickle.dump(([dict(it, img=cv2.imencode(".jpg", it["img"], [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()) for it in items], stats), open(CACHE, "wb"))
+    # group all faces of the day into people
+    FF = [(i, k) for i, it in enumerate(items) for k in range(len(it["face_feats"]))]
+    if len(FF) >= 2:
+        from sklearn.cluster import AgglomerativeClustering
+        FX = np.array([items[i]["face_feats"][k] for i, k in FF])
+        pl = AgglomerativeClustering(n_clusters=None, distance_threshold=0.6, metric="cosine", linkage="average").fit_predict(FX)
+        ids, cnt = np.unique(pl, return_counts=True)
+        os.makedirs(f"{OUT}/people", exist_ok=True)
+        for rank, c in enumerate(ids[np.argsort(-cnt)][:12]):
+            idx = np.where(pl == c)[0]
+            if len(idx) < 3: break
+            for j, q in enumerate(idx[np.linspace(0, len(idx) - 1, min(6, len(idx))).astype(int)]):
+                i, k = FF[q]; open(f"{OUT}/people/p{rank + 1}_{j}.jpg", "wb").write(items[i]["face_crops"][k])
+            people.append(dict(id=rank + 1, faces=int(len(idx)), samples=min(6, len(idx))))
+            for q in idx: items[FF[q][0]].setdefault("people", set()).add(rank + 1)
+        np.save(f"{OUT}/people/face_feats.npy", FX); json.dump([int(x) for x in pl], open(f"{OUT}/people/face_cluster.json", "w"))
+        json.dump([[int(i), int(k)] for i, k in FF], open(f"{OUT}/people/face_index.json", "w"))
+        cl_rank = {int(c): r + 1 for r, c in enumerate(ids[np.argsort(-cnt)][:12])}
+        json.dump({str(k): v for k, v in cl_rank.items()}, open(f"{OUT}/people/cluster_rank.json", "w"))
+    # recognise family members saved on this computer
+    if os.path.exists(FAMILY_FILE):
+        FAM = json.load(open(FAMILY_FILE))
+        MEM = [(m["label"], np.array(m["feats"], np.float32)) for m in FAM.get("members", []) if m.get("feats")]
+        for it in items:
+            found = set()
+            for v in it["face_feats"]:
+                best = max(((float(np.max(E @ v)), lab) for lab, E in MEM), default=(0, None))
+                if best[0] >= FAM.get("threshold", 0.40): found.add(best[1])
+            it["family"] = sorted(found)
+        if MEM: P["family"] = len(MEM)
+        for pp in people: pp["member"] = None  # which family member each person group looks like
+        try:
+            FX = np.load(f"{OUT}/people/face_feats.npy"); pl = json.load(open(f"{OUT}/people/face_cluster.json")); cr = json.load(open(f"{OUT}/people/cluster_rank.json"))
+            for pp in people:
+                c = next(int(k) for k, v in cr.items() if v == pp["id"]); fx = FX[np.array(pl) == c]
+                sc = [(float(np.mean(np.max(fx @ E.T, 1))), lab) for lab, E in MEM]
+                if sc and max(sc)[0] >= FAM.get("threshold", 0.40): pp["member"] = max(sc)[1]
+        except Exception: pass
 prog(stage="grouping (HDBSCAN)", file="", params=P)
 # 4) one row per segment (mean embedding), then HDBSCAN across all clips + photos, with time as a hint
 segs = {}
@@ -169,7 +225,13 @@ for g in set(lab.tolist()):
 def why(u, cands, fam):
     """Plain-language reason a candidate scored the way it did (faces are counted, not recognised)."""
     p = u["parts"]; r = []
-    if p["all_family"]: r.append(f"{p['faces']} faces, enough for all {fam} of you")
+    if p.get("recognised"):
+        fm = p.get("family") or []
+        if len(fm) >= fam: r.append(f"all {fam} of you recognised")
+        elif fm: r.append(f"{len(fm)} of {fam} recognised ({', '.join(fm)})")
+        elif p["faces"]: r.append(f"{p['faces']} face{'s' if p['faces'] > 1 else ''}, none recognised as family")
+        else: r.append("no faces (scenery)")
+    elif p["all_family"]: r.append(f"{p['faces']} faces, enough for all {fam} of you")
     elif p["faces"]: r.append(f"{p['faces']} face{'s' if p['faces'] > 1 else ''} in the shot")
     else: r.append("no faces found (scenery)")
     if p["sharp"] >= max(c["parts"]["sharp"] for c in cands) - 1e-6: r.append("sharpest of the candidates")
@@ -184,9 +246,13 @@ for g in sorted(set(lab), key=lambda g: min(clock[lab == g])):
     mem = [it for k, l in zip(keys, lab) if l == g for it in segs[k]]
     smax = max(1.0, max(m["sharp"] for m in mem)); fam = max(1, int(P["family"]))
     for m in mem:
-        nf = m.get("faces2", m["faces"]); sh = min(1, m["sharp"] / smax); fs = min(1, nf / fam)
-        m["parts"] = dict(sharp=round(sh, 2), light=round(m["light"], 2), faces=nf, face_score=round(fs, 2), all_family=nf >= fam)
-        m["score"] = 0.35 * sh + 0.15 * m["light"] + 0.4 * fs + (0.1 if nf >= fam else 0)
+        nf = m.get("faces2", m["faces"]); sh = min(1, m["sharp"] / smax)
+        fm = m.get("family") if FAM else None
+        n_hit = len(fm) if fm is not None else nf
+        fs = min(1, n_hit / fam)
+        m["parts"] = dict(sharp=round(sh, 2), light=round(m["light"], 2), faces=nf, face_score=round(fs, 2),
+                          family=fm, recognised=fm is not None, all_family=n_hit >= fam)
+        m["score"] = 0.35 * sh + 0.15 * m["light"] + 0.4 * fs + (0.1 if n_hit >= fam else 0)
     mem.sort(key=lambda m: -m["score"])
     uniq = []
     for m in mem:
@@ -242,6 +308,6 @@ for g in groups:
 Wmax = max(r.shape[1] for r in rows)
 sheet = np.vstack([np.hstack([r, np.zeros((TH, Wmax - r.shape[1], 3), np.uint8)]) for r in rows])
 cv2.imwrite(f"{OUT}/groups_sheet.jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 85])
-json.dump(dict(stats=stats, params=P, groups=groups, videos_dir=os.path.abspath(VDIR), photos_dir=os.path.abspath(PDIR) if PDIR != "-" else None), open(f"{OUT}/groups.json", "w"), indent=1)
+json.dump(dict(stats=stats, params=P, people=people, family_set=bool(FAM), groups=groups, videos_dir=os.path.abspath(VDIR), photos_dir=os.path.abspath(PDIR) if PDIR != "-" else None), open(f"{OUT}/groups.json", "w"), indent=1)
 print(json.dumps(stats)); print("groups:", len(groups), [(g["group"], g["start"], g["frames"], g["distinct"]) for g in groups])
 prog(stage="done", groups=len(groups), group_list=[dict(group=g['group'], name=g.get('name'), step=g.get('step'), start=g['start'], frames=g['frames'], distinct=g['distinct']) for g in groups])
