@@ -284,7 +284,9 @@ LABELS = [("airport", "an airport terminal", "travel"), ("plane", "people sittin
           ("shopping", "a souvenir shop or market stalls", "explore"),
           ("city walk", "people walking on a city street", "explore"),
           ("museum", "people looking at exhibits in a museum", "explore"),
-          ("hike", "a forest trail or mountain view", "explore")]
+          ("hike", "a forest trail or mountain view", "explore"),
+          ("stage show", "performers in costumes on an outdoor stage or parade in daylight", "activity"),
+          ("park walk", "a sunny park path with trees and a pond", "explore")]
 TXT = f"{HERE}/models/siglip2_text_q.onnx"
 if USE_SIGLIP and os.path.exists(TXT) and groups:
     prog(stage="naming groups")
