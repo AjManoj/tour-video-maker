@@ -458,7 +458,7 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
  async function poll(){try{const s=await (await fetch(base()+'/api/group/status')).json();render(s);
   if(s.stage==='done'){$g('gpSheet').src=base()+'/api/group/sheet?'+Date.now();$g('gpSheet').style.display='';if(!$g('gpPick').dataset.ok)showPick(s)}
   if(!s.running&&timer&&(s.stage==='done'||s.stage==='failed')){clearInterval(timer);timer=null;$g('gpGo').disabled=false}}catch(e){}}
- $g('gpGo').onclick=async()=>{$g('gpGo').disabled=true;$g('gpSheet').style.display='none';
+ $g('gpGo').onclick=async()=>{$g('gpGo').disabled=true;$g('gpSheet').style.display='none';$g('gpPick').dataset.ok='';$g('gpPick').innerHTML='';$g('gpWho').innerHTML='';
   const r=await fetch(base()+'/api/group/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({videos:$g('gpV').value,photos:$g('gpP').value,model:$g('gpM').value})});
   const j=await r.json();if(!j.ok){render({stage:'failed',error:j.error});$g('gpGo').disabled=false;return}
   timer=setInterval(poll,1000);poll()};
@@ -506,8 +506,8 @@ S.steps.forEach(s=>s.media.forEach(load));build();renderSteps();renderMy();setTi
    const f=new File([blob],name,{type:blob.type,lastModified:Date.now()}),kind=blob.type.startsWith('video')?'video':'image';
    const m=M(URL.createObjectURL(f),kind,kind==='video'?{inT:0,dur:clip}:{});FILES.set(m.src,f);load(m);
    const type=TYPES[b.dataset.step]?b.dataset.step:'explore',last=steps[steps.length-1];
-   if(last&&last.type===type)last.media.push(m);else steps.push(mk(type,{media:[m]}))}
-  for(const st of steps)S.steps.push(st);commit();$g('gpAdd').disabled=false;
+   const nm=(b.dataset.name||'').trim(),title=nm?nm[0].toUpperCase()+nm.slice(1):TYPES[type].t;if(last&&last.type===type&&last._g===nm)last.media.push(m);else{const st=mk(type,{media:[m],title});st._g=nm;steps.push(st)}}
+  for(const st of steps){delete st._g;S.steps.push(st)}commit();$g('gpAdd').disabled=false;
   status(`Added ${steps.length} steps from ${boxes.length} moments. Edit captions, then Export.`)}
  window.TVGroup={poll,render,showPick,addPicked};fetch(base()+'/api/group/status').then(r=>r.json()).then(s=>{if(!s||!s.ok)return;box.style.display='';render(s);if(s.running){$g('gpGo').disabled=true;timer=setInterval(poll,1000)}else if(s.stage==='done')poll()}).catch(()=>{});
 })();
