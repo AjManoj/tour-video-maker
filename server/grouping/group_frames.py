@@ -208,7 +208,8 @@ keys = list(segs)
 X = np.array([np.mean([i["emb"] for i in segs[k]], 0) for k in keys]); X /= np.linalg.norm(X, axis=1, keepdims=True)
 clock = np.array([np.mean([i["clock"] for i in segs[k]]) for k in keys]) / 3600.0
 F = np.hstack([X, (clock / 1.5)[:, None] * P["time_w"]])  # hours apart pushes groups apart, gently
-lab = HDBSCAN(min_cluster_size=P["min_cluster"], min_samples=1, metric="euclidean", copy=True, cluster_selection_method="leaf" if P["leaf"] else "eom").fit_predict(F)
+leaf = P["leaf"] and len(keys) >= P.get("leaf_min_segments", 30)  # small days (few photos): coarser groups
+lab = HDBSCAN(min_cluster_size=P["min_cluster"], min_samples=1, metric="euclidean", copy=True, cluster_selection_method="leaf" if leaf else "eom").fit_predict(F)
 nxt = lab.max() + 1
 for i in range(len(lab)):
     if lab[i] < 0: lab[i] = nxt; nxt += 1  # leftovers become their own small group
@@ -274,7 +275,16 @@ LABELS = [("airport", "an airport terminal", "travel"), ("plane", "people sittin
           ("breakfast", "breakfast food on a table", "breakfast"), ("lunch", "people eating lunch at a restaurant", "lunch"),
           ("dinner", "people having dinner at a restaurant table", "dinner"), ("live music", "a band playing live music on a stage at night", "activity"),
           ("dance night", "people dancing at a colorful night party", "activity"), ("selfie", "a close-up selfie of people smiling", "explore"),
-          ("sunset", "a sunset over the sea", "sunset"), ("games", "kids playing giant outdoor games", "activity")]
+          ("sunset", "a sunset over the sea", "sunset"), ("games", "kids playing giant outdoor games", "activity"),
+          ("animal show", "a crowd watching a dolphin or orca show in a stadium pool", "activity"),
+          ("aquarium", "fish, sea turtles or sharks in an aquarium tank", "explore"),
+          ("theme park", "a busy theme park walkway with crowds", "explore"),
+          ("ride", "a roller coaster or theme park ride", "activity"),
+          ("food", "a close-up of food or a food stand menu", "lunch"),
+          ("shopping", "a souvenir shop or market stalls", "explore"),
+          ("city walk", "people walking on a city street", "explore"),
+          ("museum", "people looking at exhibits in a museum", "explore"),
+          ("hike", "a forest trail or mountain view", "explore")]
 TXT = f"{HERE}/models/siglip2_text_q.onnx"
 if USE_SIGLIP and os.path.exists(TXT) and groups:
     prog(stage="naming groups")
