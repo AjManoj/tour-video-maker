@@ -9,6 +9,12 @@ if not exist .venv (
 ) else (
   call .venv\Scripts\activate.bat
 )
+if not exist .venv\grouping_ready (
+  if exist grouping\requirements-grouping.txt (
+    echo Installing Group my day libraries, first run only...
+    pip install -r grouping\requirements-grouping.txt && echo ok> .venv\grouping_ready
+  )
+)
 start "" http://localhost:8765/
 python tour_server.py %*
 goto :eof
