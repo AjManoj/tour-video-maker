@@ -129,6 +129,16 @@ def mask_keys(obj: Any) -> Any:
 
 
 # --------------------------------------------------------------------------- tools
+def ant_cli() -> Optional[str]:
+    """The Anthropic `ant` CLI, used for Claude CLI sign-in (`ant auth login`)."""
+    found = shutil.which("ant")
+    if found: return found
+    for c in [SERVER_DIR.parent / "tools" / "ant" / "ant.exe", Path.home() / "ant" / "ant.exe",
+              Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "ant" / "ant.exe"]:
+        if c.exists(): return str(c)
+    return None
+
+
 def ffmpeg_exe() -> Optional[str]:
     try:
         import imageio_ffmpeg  # type: ignore
@@ -203,6 +213,9 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
     def get_config():
         c = mask_keys(copy.deepcopy(app.state.cfg))
         c["runtime"] = app.state.runtime
+        cl = c.get("ai", {}).get("providers", {}).get("claude")
+        if isinstance(cl, dict) and not cl.get("apiKey") and (os.environ.get("ANTHROPIC_API_KEY") or ant_cli()):
+            cl["apiKey"] = "***"; cl["signIn"] = "cli"  # the server holds a credential; the browser never sees it
         return JSONResponse(c, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/health")
@@ -288,9 +301,16 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         return text, {"in": u.get("promptTokenCount", 0) or 0, "out": u.get("candidatesTokenCount", 0) or 0}
 
     async def call_claude(p: dict, prompt: str, images: list[str], want_json: bool):
-        key = p.get("apiKey")
-        if not key:
-            raise ValueError("Claude apiKey missing in config (claude.ai sign-in only works inside the claude.ai page)")
+        key = p.get("apiKey") or os.environ.get("ANTHROPIC_API_KEY")
+        auth = {"x-api-key": key} if key else None
+        if not auth:  # CLI sign-in: `ant auth login` once; the CLI renews the short-lived token
+            ant = ant_cli()
+            if ant:
+                r0 = subprocess.run([ant, "auth", "print-credentials", "--access-token"], capture_output=True, text=True, timeout=60)
+                tok = r0.stdout.strip().splitlines()[-1] if r0.returncode == 0 and r0.stdout.strip() else ""
+                if tok: auth = {"Authorization": f"Bearer {tok}"}
+        if not auth:
+            raise ValueError("Claude not signed in: run `ant auth login` once (CLI sign-in), or set an apiKey in config")
         content: list[dict] = [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": clean_b64(im)}}
             for im in images
@@ -298,7 +318,7 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         content.append({"type": "text", "text": prompt + ("\nReply with JSON only." if want_json else "")})
         body = {"model": p.get("model") or "claude-haiku-5-5", "max_tokens": 1024,
                 "messages": [{"role": "user", "content": content}]}
-        headers = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        headers = {**auth, "anthropic-version": "2023-06-01", "content-type": "application/json"}
         async with httpx.AsyncClient(timeout=300) as cl:
             r = await cl.post("https://api.anthropic.com/v1/messages", json=body, headers=headers)
         r.raise_for_status()

@@ -54,7 +54,7 @@
       const p = P('claude');
       if (!p.enabled) return [false, 'Turned off'];
       if (SAMPLE) return [true, SAMPLE_IMG ? 'Ready via claude.ai (asks permission on first use)' : 'Ready (text only in this view)'];
-      if (hasServer()) return p.apiKey === '***' ? [true, 'Through the laptop server (key in its config)'] : [false, 'Add an Anthropic API key to the server config'];
+      if (hasServer()) return p.apiKey === '***' ? [true, 'Through the laptop server (' + (p.signIn === 'cli' ? 'Claude CLI sign-in' : 'key in its config') + ')'] : [false, 'Sign in once with: ant auth login (or add an API key to the server config)'];
       if (p.apiKey && p.apiKey !== '***') return [true, 'Direct API with your key'];
       return [false, C().runtime === 'browser' ? 'Not available in this view' : 'Add an Anthropic API key, or use the claude.ai page'];
     },

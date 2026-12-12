@@ -39,3 +39,4 @@ config/*.local.json
 server/grouping/models
 family.json
 *.npy
+tools/
