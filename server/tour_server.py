@@ -129,6 +129,18 @@ def mask_keys(obj: Any) -> Any:
 
 
 # --------------------------------------------------------------------------- tools
+def claude_code_cli() -> Optional[str]:
+    """Claude Code's `claude` command (signed in with your claude.ai account; uses your plan's usage)."""
+    for n in ("claude", "claude.cmd", "claude.exe"):
+        f = shutil.which(n)
+        if f: return f
+    home = Path.home()
+    for c in [home / ".local" / "bin" / "claude.exe", home / ".local" / "bin" / "claude",
+              Path(os.environ.get("APPDATA", "")) / "npm" / "claude.cmd", home / ".claude" / "local" / "claude"]:
+        if c.exists(): return str(c)
+    return None
+
+
 def ant_cli() -> Optional[str]:
     """The Anthropic `ant` CLI, used for Claude CLI sign-in (`ant auth login`)."""
     found = shutil.which("ant")
@@ -214,8 +226,11 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         c = mask_keys(copy.deepcopy(app.state.cfg))
         c["runtime"] = app.state.runtime
         cl = c.get("ai", {}).get("providers", {}).get("claude")
-        if isinstance(cl, dict) and not cl.get("apiKey") and (os.environ.get("ANTHROPIC_API_KEY") or ant_cli()):
-            cl["apiKey"] = "***"; cl["signIn"] = "cli"  # the server holds a credential; the browser never sees it
+        if isinstance(cl, dict):  # tell the app which Claude sign-in the server will use (never the credential)
+            if cl.get("signIn", "auto") in ("auto", "claude-code") and claude_code_cli():
+                cl["apiKey"] = "***"; cl["signIn"] = "claude-code"
+            elif not cl.get("apiKey") and (os.environ.get("ANTHROPIC_API_KEY") or ant_cli()):
+                cl["apiKey"] = "***"; cl["signIn"] = "cli"
         return JSONResponse(c, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/health")
@@ -300,7 +315,37 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
         u = j.get("usageMetadata") or {}
         return text, {"in": u.get("promptTokenCount", 0) or 0, "out": u.get("candidatesTokenCount", 0) or 0}
 
+    def run_claude_code(exe: str, prompt: str, images: list[str], want_json: bool):
+        """Ask Claude Code in print mode (`claude -p`). Images go in a temp folder it may only read."""
+        import base64
+        d = Path(tempfile.mkdtemp(prefix="tvm_cc_"))
+        try:
+            paths = []
+            for i, im in enumerate(images):
+                f = d / f"photo_{i + 1}.jpg"; f.write_bytes(base64.b64decode(clean_b64(im))); paths.append(f.name)
+            full = prompt
+            if paths: full += "\n\nLook at these photos in the current folder first (use the Read tool): " + ", ".join(paths)
+            full += "\nReply with JSON only, no other text." if want_json else "\nReply with the answer only."
+            cmd = [exe, "-p", full, "--output-format", "text"]
+            if paths: cmd += ["--allowedTools", "Read"]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=str(d),
+                               encoding="utf-8", errors="replace")
+            if r.returncode != 0 or not r.stdout.strip():
+                raise ValueError("Claude Code: " + ((r.stderr or r.stdout or "no answer").strip()[-300:]))
+            out = r.stdout.strip()
+            if want_json:  # keep just the JSON if it added words around it
+                m = re.search(r"(\{.*\}|\[.*\])", out, re.S)
+                if m: out = m.group(1)
+            return out, {"in": 0, "out": 0, "via": "claude-code"}
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     async def call_claude(p: dict, prompt: str, images: list[str], want_json: bool):
+        # 1) Claude Code CLI (your claude.ai plan), unless the config says otherwise
+        cc = claude_code_cli() if p.get("signIn", "auto") in ("auto", "claude-code") else None
+        if cc:
+            import asyncio
+            return await asyncio.to_thread(run_claude_code, cc, prompt, images, want_json)
         key = p.get("apiKey") or os.environ.get("ANTHROPIC_API_KEY")
         auth = {"x-api-key": key} if key else None
         if not auth:  # CLI sign-in: `ant auth login` once; the CLI renews the short-lived token
@@ -310,7 +355,7 @@ def create_app(config_path: Optional[str] = None, runtime: str = "server") -> Fa
                 tok = r0.stdout.strip().splitlines()[-1] if r0.returncode == 0 and r0.stdout.strip() else ""
                 if tok: auth = {"Authorization": f"Bearer {tok}"}
         if not auth:
-            raise ValueError("Claude not signed in: run `ant auth login` once (CLI sign-in), or set an apiKey in config")
+            raise ValueError("Claude not available: install/sign in to Claude Code (claude), or run `ant auth login`, or set an apiKey in config")
         content: list[dict] = [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": clean_b64(im)}}
             for im in images
